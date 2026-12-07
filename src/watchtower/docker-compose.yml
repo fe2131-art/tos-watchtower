@@ -1,0 +1,60 @@
+version: "3.8"
+
+services:
+  __APP_ID__:
+    image: containrrr/watchtower:1.7.1
+    container_name: __APP_ID__
+    restart: unless-stopped
+    volumes:
+      # Watchtower is stateless: it needs no data directory. It talks
+      # to the Docker engine through the socket to list containers,
+      # pull new images and recreate updated containers; that is its
+      # documented mode of operation (same socket pattern as
+      # Dozzle #10, but WITHOUT :ro — Dozzle only reads the socket,
+      # while Watchtower must also stop/start/recreate containers,
+      # which needs write access to the daemon socket).
+      - /var/run/docker.sock:/var/run/docker.sock
+    # Watchtower is a background daemon with no web interface. The
+    # image itself exposes 8080/tcp (the port of its optional HTTP
+    # API), so the package maps the assigned host port 18104 to it,
+    # keeping the pipeline's config/compose/x-app-meta port triple
+    # consistent. Out of the box nothing listens on 8080: the HTTP
+    # API is disabled by default upstream, and enabling it requires
+    # --http-api-update plus a WATCHTOWER_HTTP_API_TOKEN (without a
+    # token the container exits at startup, so no token is baked
+    # into this package). The App Center "Open" button therefore
+    # shows no page; update activity is visible in the container
+    # log (see the .lang). The mapping is pre-wired so a user who
+    # enables the API later only has to add the flag and the token.
+    ports:
+      - "18104:8080"
+    environment:
+      - TZ=${TZ:-Asia/Shanghai}
+      # Upstream defaults are kept: update check every 24 hours
+      # (WATCHTOWER_POLL_INTERVAL=86400), first check 24 hours
+      # after start; old images are kept after an update
+      # (WATCHTOWER_CLEANUP is false by default — set it to true
+      # to remove replaced images). No default token and no
+      # baked-in secret: the HTTP API stays off unless the user
+      # enables it with their own token.
+    # No user: line. The image runs as root by design (no User in
+    # the image config) and Watchtower needs daemon-socket access
+    # to manage containers, so forcing a user would break it.
+    healthcheck:
+      # The image ships its own HEALTHCHECK (/watchtower
+      # --health-check), repeated here with the pipeline's usual
+      # timings. The flag exits 0 immediately when not run as PID
+      # 1, so this is a binary self-diagnosis (same class as
+      # Dozzle #10's --version probe and Beszel #11): it verifies
+      # the runtime is intact, not an HTTP endpoint, because
+      # Watchtower has no HTTP listener with the API off.
+      test: ["CMD", "/watchtower", "--health-check"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30s
+
+x-app-meta:
+  web:
+    port: 18104
+    protocol: http
