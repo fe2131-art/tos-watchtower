@@ -1,53 +1,74 @@
 version: "3.8"
 
+# Watchtower 1.7.1-1 (rectified per the 2026-12-14 x86_64 review,
+# report SHA 14c8603b...; see research/terramaster-apps-25.md).
+# Watchtower is a background daemon with no web interface. The
+# image itself exposes 8080/tcp (the port of its optional HTTP
+# API), so the package maps the assigned host port 18104 to it,
+# keeping the pipeline's config/compose/x-app-meta port triple
+# consistent. The HTTP API stays OFF by default: enabling it
+# requires --http-api-update plus a WATCHTOWER_HTTP_API_TOKEN,
+# and without a token the container exits at startup, so no
+# token is baked into this package. The image is FROM scratch
+# (upstream dockerfiles/Dockerfile, v1.7.1 tag: only the
+# /watchtower binary, CA certificates and zoneinfo; no shell),
+# so no entrypoint wrapper can generate a token at runtime
+# inside the container — that is why the API stays off and the
+# App Center "Open" button shows no page. Update activity is
+# visible in the container log (see the .lang). The mapping is
+# pre-wired so a user who enables the API later only has to add
+# the flags and their own token.
+# No comment lines inside the volumes/ports sequences below
+# (guide 9.3 Rule 3: the installer parses those blocks line by
+# line and a comment aborts the block). The 1.7.1 package had
+# comments inside both sequences and failed the review's
+# installation step; the review also mis-read a './' relative
+# bind mount (D16) although the submitted bytes contain no './'
+# anywhere — the in-sequence comments are the likely trigger.
+# DOCKER_API_VERSION=1.40: v1.7.1's Docker client sends API
+# version 1.25, which current Docker Engines refuse ("client
+# version 1.25 is too old. Minimum supported API version is
+# 1.40") and the process exits at startup — the likely cause of
+# the review's "service fails to start" (F2) on a current lab
+# engine, while the 2026-12-07 boot check on the older Podman
+# stack accepted 1.25 and started fine.
+# user 1000:1000 (review V1): the daemon only needs the socket
+# and its app data folder. Socket access as a non-root user
+# depends on the TOS host socket's permissions (unknown); if
+# the lab socket is root-only, that is a host-permission limit
+# to report, not a reason to ship root again.
+# The /data volume is the app data folder (uninstall cleanup
+# scope, F11); the daemon itself is stateless and writes
+# nothing there in this version. Upstream defaults are kept:
+# update check every 24 hours (WATCHTOWER_POLL_INTERVAL
+# 86400), first check 24 hours after start; old images are
+# kept after an update (WATCHTOWER_CLEANUP is false by
+# default — set it to true to remove replaced images).
+# The Docker socket is mounted WITHOUT :ro (deliberate,
+# disclosed): Dozzle only reads the socket, while Watchtower
+# must also stop/start/recreate containers, which needs write
+# access to the daemon socket. The image ships its own
+# HEALTHCHECK (/watchtower --health-check), repeated here with
+# the pipeline's usual timings. The flag exits 0 when not run
+# as PID 1, so this is a binary self-diagnosis: it verifies the
+# runtime is intact, not an HTTP endpoint, because Watchtower
+# has no HTTP listener with the API off.
+
 services:
   __APP_ID__:
     image: containrrr/watchtower:1.7.1
     container_name: __APP_ID__
     restart: unless-stopped
     volumes:
-      # Watchtower is stateless: it needs no data directory. It talks
-      # to the Docker engine through the socket to list containers,
-      # pull new images and recreate updated containers; that is its
-      # documented mode of operation (same socket pattern as
-      # Dozzle #10, but WITHOUT :ro — Dozzle only reads the socket,
-      # while Watchtower must also stop/start/recreate containers,
-      # which needs write access to the daemon socket).
       - /var/run/docker.sock:/var/run/docker.sock
-    # Watchtower is a background daemon with no web interface. The
-    # image itself exposes 8080/tcp (the port of its optional HTTP
-    # API), so the package maps the assigned host port 18104 to it,
-    # keeping the pipeline's config/compose/x-app-meta port triple
-    # consistent. Out of the box nothing listens on 8080: the HTTP
-    # API is disabled by default upstream, and enabling it requires
-    # --http-api-update plus a WATCHTOWER_HTTP_API_TOKEN (without a
-    # token the container exits at startup, so no token is baked
-    # into this package). The App Center "Open" button therefore
-    # shows no page; update activity is visible in the container
-    # log (see the .lang). The mapping is pre-wired so a user who
-    # enables the API later only has to add the flag and the token.
+      - /Volume1/DockerAppData/__APP_ID__/data:/data
     ports:
       - "18104:8080"
     environment:
       - TZ=${TZ:-Asia/Shanghai}
-      # Upstream defaults are kept: update check every 24 hours
-      # (WATCHTOWER_POLL_INTERVAL=86400), first check 24 hours
-      # after start; old images are kept after an update
-      # (WATCHTOWER_CLEANUP is false by default — set it to true
-      # to remove replaced images). No default token and no
-      # baked-in secret: the HTTP API stays off unless the user
-      # enables it with their own token.
-    # No user: line. The image runs as root by design (no User in
-    # the image config) and Watchtower needs daemon-socket access
-    # to manage containers, so forcing a user would break it.
+      - DOCKER_API_VERSION=1.40
+    user: "1000:1000"
     healthcheck:
-      # The image ships its own HEALTHCHECK (/watchtower
-      # --health-check), repeated here with the pipeline's usual
-      # timings. The flag exits 0 immediately when not run as PID
-      # 1, so this is a binary self-diagnosis (same class as
-      # Dozzle #10's --version probe and Beszel #11): it verifies
-      # the runtime is intact, not an HTTP endpoint, because
-      # Watchtower has no HTTP listener with the API off.
       test: ["CMD", "/watchtower", "--health-check"]
       interval: 30s
       timeout: 10s
